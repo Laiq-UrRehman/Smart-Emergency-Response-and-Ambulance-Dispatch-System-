@@ -86,6 +86,12 @@ const Ambulance* ambulanceAt(int index)
     return &ambulances[index];
 }
 
+const Hospital* findHospital(int id)
+{
+    int h = hospitalIndex(id);
+    return h == NONE ? nullptr : &hospitals[h];
+}
+
 bool freeBeds(int hospitalId, int count)
 {
     int h = hospitalIndex(hospitalId);

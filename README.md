@@ -23,9 +23,9 @@ g++ -std=c++11 main.cpp graph.cpp emergency.cpp dispatch.cpp simulation.cpp -o a
 | Another file | `./ambulance test.txt` | `.\ambulance.exe test.txt` |
 
 The default path is `scenario.txt` in the current working directory. Provide
-at most one file path. The program returns a nonzero exit code if it cannot
-read the input or apply an event. A valid scenario may end with unfinished
-cases if no further event or trip can change their status.
+at most one file path. Unreadable files, invalid input and processing errors
+produce a nonzero exit code. A valid scenario may end with unfinished cases
+if no further event or trip can change their status.
 
 ## Check the supplied example
 
@@ -178,6 +178,58 @@ Trips can finish later.
 | `AT t COST from to minutes` | Change travel time while preserving block status |
 | `AT t FREE_BEDS id count` | Free a positive number of occupied beds |
 | `AT t SET_CAPACITY id total` | Set total hospital capacity |
+
+### When an event no longer applies
+
+Both strategies read the same events in the same order. Each checks the
+state at the time of the event, after due trips and earlier events at that
+minute. The following conditions produce a `Skipped` message with the time,
+target, requested value and reason. The whole change is skipped once, with
+no partial update or later retry. Processing continues with the next event.
+
+| Event | Skip when |
+|---|---|
+| `SEVERITY` | The case is assigned, on board or delivered. A case returned to pending can be updated again. |
+| `FREE_BEDS` | The hospital has fewer occupied beds than requested. Reservations cannot be freed. |
+| `SET_CAPACITY` | The new total would be below occupied plus reserved beds. Equality is allowed. |
+
+Unknown IDs, including cases that have yet to arrive, still stop the run.
+So do duplicate arrivals, severities outside 1–5, nonpositive release counts,
+negative capacities, malformed records and out-of-order times.
+
+### Check different outcomes on the same input
+
+```text
+LOCATIONS 3
+ROAD 0 1 2
+ROAD 0 2 5
+AMBULANCE 1 0 BASIC
+HOSPITAL 1 1 1 0
+HOSPITAL 2 2 1 0
+AT 0 ARRIVE 1 1 1 BASIC
+AT 0 ARRIVE 2 2 4 BASIC
+AT 1 SEVERITY 1 3
+AT 1 SEVERITY 2 2
+AT 1 SET_CAPACITY 1 0
+AT 1 SET_CAPACITY 2 0
+AT 2 FREE_BEDS 1 1
+AT 2 SET_CAPACITY 1 1
+AT 2 SET_CAPACITY 2 1
+AT 5 FREE_BEDS 2 1
+```
+
+PRIORITY sends A1 to E2 first. It skips E2's severity change, the capacity
+reduction at H2 and the bed release at H1. FCFS sends A1 to E1 first and
+skips E1's severity change, the capacity reduction at H1 and the bed release
+at H2. The second patient reaches the hospital at minute 12 under PRIORITY
+and minute 9 under FCFS.
+
+For a larger test, choose N = 10, 100 or 1,000. Before the first minute-1
+event, add `AT 0 ARRIVE i 0 s BASIC` for each ID i from 3 through N in order,
+using severity `s = 1 + (i % 3)`. Append `AT 5 SET_CAPACITY 1 N` after the
+last line. Substitute the actual numbers in the file. Each strategy should
+skip the same three changes as in its two-case run, deliver all N patients
+and finish at minute `4 * N + 4`.
 
 ### Reproduce a hospital change
 

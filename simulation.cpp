@@ -274,6 +274,17 @@ bool loadScenario(const char* path)
 }
 
 // applying events
+static const char* statusText(EmergencyStatus status)
+{
+    switch (status) {
+    case PENDING:   return "PENDING";
+    case ASSIGNED:  return "ASSIGNED";
+    case ON_BOARD:  return "ON_BOARD";
+    case DELIVERED: return "DELIVERED";
+    default:        return "UNSET";
+    }
+}
+
 static bool replan(const Event& e)
 {
     std::cout << "t=" << e.time << "  Road " << e.location << " <-> " << e.otherLocation;
@@ -304,11 +315,21 @@ bool applyEvent(const Event& e)
                   << e.location << " | severity " << e.value << '\n';
         return true;
     }
-    case SEVERITY:
+    case SEVERITY: {
+        // The same case can still be waiting in only one of the two runs.
+        const Emergency* call = findEmergency(e.id);
+        if (!call || e.value < 1 || e.value > 5)
+            return false;
+        if (call->status != PENDING) {
+            std::cout << "t=" << e.time << "  Skipped SEVERITY " << e.value
+                      << " for E" << e.id << " (" << statusText(call->status) << ")\n";
+            return true;
+        }
         if (!updateSeverity(e.id, e.value))
             return false;
         std::cout << "t=" << e.time << "  E" << e.id << " severity changed to " << e.value << '\n';
         return true;
+    }
     case OFFLINE:
     case ONLINE: {
         Timer::time_point start = beginDecision();
@@ -322,17 +343,36 @@ bool applyEvent(const Event& e)
                replan(e);
     case COST:
         return setRoadCost(e.location, e.otherLocation, e.value) && replan(e);
-    case FREE_BEDS:
+    case FREE_BEDS: {
+        const Hospital* hospital = findHospital(e.id);
+        if (!hospital || e.value <= 0)
+            return false;
+        if (e.value > hospital->occupied) {
+            std::cout << "t=" << e.time << "  Skipped FREE_BEDS " << e.value
+                      << " for H" << e.id << " (occupied " << hospital->occupied << ")\n";
+            return true;
+        }
         if (!freeBeds(e.id, e.value))
             return false;
         std::cout << "t=" << e.time << "  H" << e.id << " freed " << e.value
                   << (e.value == 1 ? " bed\n" : " beds\n");
         return true;
-    case SET_CAPACITY:
+    }
+    case SET_CAPACITY: {
+        const Hospital* hospital = findHospital(e.id);
+        if (!hospital || e.value < 0)
+            return false;
+        if (e.value < hospital->occupied + hospital->reserved) {
+            std::cout << "t=" << e.time << "  Skipped SET_CAPACITY " << e.value
+                      << " for H" << e.id << " (occupied " << hospital->occupied
+                      << ", reserved " << hospital->reserved << ")\n";
+            return true;
+        }
         if (!setHospitalCapacity(e.id, e.value))
             return false;
         std::cout << "t=" << e.time << "  H" << e.id << " capacity set to " << e.value << '\n';
         return true;
+    }
     default:
         return false;
     }
@@ -350,17 +390,6 @@ static const char* reasonText(DispatchResult result)
     case NO_FREE_BED:       return "no free hospital bed";
     case NO_HOSPITAL_ROUTE: return "no route to hospital";
     default:                return "not implemented";
-    }
-}
-
-static const char* statusText(EmergencyStatus status)
-{
-    switch (status) {
-    case PENDING:   return "PENDING";
-    case ASSIGNED:  return "ASSIGNED";
-    case ON_BOARD:  return "ON_BOARD";
-    case DELIVERED: return "DELIVERED";
-    default:        return "UNSET";
     }
 }
 
@@ -386,7 +415,7 @@ static bool dispatchPending(Strategy strategy)
                 ok = false;
                 break;
             }
-            int slot = call - first;
+            const auto slot = call - first;
             DispatchResult result = tryDispatch(call->id, currentTime);
             if (result == NOT_IMPLEMENTED || result == NOT_PENDING) {
                 ok = false;

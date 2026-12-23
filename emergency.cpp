@@ -299,7 +299,10 @@ int pendingInOrder(Strategy strategy, int ids[], int capacity)
 
     if (strategy == PRIORITY) {
         for (int i = 0; i < pending.size; ++i) {
-            ids[i] = emergencies[copy.peek()].id;
+            int slot = copy.peek();
+            if (slot == NONE)
+                return NONE;
+            ids[i] = emergencies[slot].id;
             copy.removeAt(0);
         }
     } else {

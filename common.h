@@ -126,6 +126,7 @@ void resetDispatch();
 bool addAmbulance(const Ambulance& ambulance);
 bool addHospital(const Hospital& hospital);
 const Ambulance* ambulanceAt(int index);
+const Hospital* findHospital(int id);
 DispatchResult tryDispatch(int emergencyId, int now);
 bool setAmbulanceInService(int id, bool inService, int now);
 bool freeBeds(int hospitalId, int count);
@@ -140,7 +141,7 @@ bool loadScenario(const char* path);
 bool enqueueEvent(const Event& event);
 bool peekEvent(Event& event);
 bool dequeueEvent(Event& event);
-bool applyEvent(const Event& event);
+bool applyEvent(const Event& event); // True for applied events and logged skips.
 bool runSimulation(const char* path, Strategy strategy, Metrics& results);
 
 #endif
