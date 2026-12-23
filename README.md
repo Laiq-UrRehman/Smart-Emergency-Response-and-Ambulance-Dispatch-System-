@@ -21,6 +21,17 @@ g++ -std=c++11 main.cpp graph.cpp emergency.cpp dispatch.cpp simulation.cpp -o a
 |---|---|---|
 | Included example | `./ambulance` | `.\ambulance.exe` |
 | Another file | `./ambulance test.txt` | `.\ambulance.exe test.txt` |
+| Comparison only | `./ambulance test.txt --summary` | `.\ambulance.exe test.txt --summary` |
+
+The default view groups events by simulated minute. A blank minute repeats
+the time above it. Each dispatch lists the ambulance, destination and total
+travel time. The indented rows show the route and minutes for each leg.
+The final table compares PRIORITY and FCFS side by side. Patient times are
+in minutes and the program's processing times are in microseconds.
+
+Use `--summary` with or without a file to hide both timelines and individual
+unfinished cases. The table still counts skipped events and patients on
+board when present. Use the default view to see individual reasons.
 
 The default path is `scenario.txt` in the current working directory. Provide
 at most one file path. Unreadable files, invalid input and processing errors

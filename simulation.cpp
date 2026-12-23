@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -16,6 +17,9 @@ static int lastQueuedTime = 0;        // events must be in time order
 
 static long long decisionNanos = 0;
 static int decisionCount = 0;
+static int skippedEvents = 0;
+static bool showTimeline = true;
+static int lastPrintedMinute = NONE;
 
 static int pendingIds[MAX_EMERGENCIES];
 static DispatchResult lastReason[MAX_EMERGENCIES];
@@ -92,6 +96,8 @@ void resetSimulation()
     clearQueue();
     decisionNanos = 0;
     decisionCount = 0;
+    skippedEvents = 0;
+    lastPrintedMinute = NONE;
     for (int i = 0; i < MAX_EMERGENCIES; ++i)
         lastReason[i] = NOT_IMPLEMENTED;
     resetGraph();
@@ -273,25 +279,76 @@ bool loadScenario(const char* path)
     return true;
 }
 
-// applying events
-static const char* statusText(EmergencyStatus status)
+// Keep the same columns for calls, road updates and ambulance movements.
+static const int MINUTE_WIDTH = 8;
+static const int EVENT_WIDTH = 12;
+static const int CASE_WIDTH = 7;
+static const int DETAIL_START = MINUTE_WIDTH + EVENT_WIDTH + CASE_WIDTH + 6;
+
+static void printColumns(const std::string& minute, const std::string& action,
+                         const std::string& caseName)
+{
+    std::cout << std::right << std::setw(MINUTE_WIDTH) << minute << "  "
+              << std::left << std::setw(EVENT_WIDTH) << action << "  "
+              << std::setw(CASE_WIDTH) << caseName << "  " << std::right;
+}
+
+// Continue long messages in the details column, including long routes.
+static void printMessage(const std::string& text)
+{
+    const int width = REPORT_WIDTH - DETAIL_START;
+    std::string::size_type start = 0;
+    while (text.size() - start > width) {
+        std::string::size_type split = text.rfind(' ', start + width);
+        if (split == std::string::npos || split <= start)
+            break;
+        // Keep the arrow with the next stop when a route spans two lines.
+        if (split > start + 3 && text.compare(split - 3, 3, " ->") == 0)
+            split -= 3;
+        std::cout << text.substr(start, split - start) << '\n'
+                  << std::string(DETAIL_START, ' ');
+        start = split + 1;
+    }
+    std::cout << text.substr(start) << '\n';
+}
+
+void printEvent(int minute, const char* action, int caseId, const std::string& details)
+{
+    if (!showTimeline)
+        return;
+    printColumns(minute == lastPrintedMinute ? "" : std::to_string(minute),
+                 action, caseId == NONE ? "-" : "E" + std::to_string(caseId));
+    lastPrintedMinute = minute;
+    printMessage(details);
+}
+
+void printDetail(const std::string& details)
+{
+    if (!showTimeline)
+        return;
+    std::cout << std::string(DETAIL_START, ' ');
+    printMessage(details);
+}
+
+static std::string statusText(EmergencyStatus status)
 {
     switch (status) {
-    case PENDING:   return "PENDING";
-    case ASSIGNED:  return "ASSIGNED";
-    case ON_BOARD:  return "ON_BOARD";
-    case DELIVERED: return "DELIVERED";
-    default:        return "UNSET";
+    case PENDING:   return "pending";
+    case ASSIGNED:  return "assigned";
+    case ON_BOARD:  return "on board";
+    case DELIVERED: return "delivered";
+    default:        return "unknown";
     }
 }
 
+// applying events
 static bool replan(const Event& e)
 {
-    std::cout << "t=" << e.time << "  Road " << e.location << " <-> " << e.otherLocation;
+    std::string road = std::to_string(e.location) + " <-> " + std::to_string(e.otherLocation);
     if (e.type == COST)
-        std::cout << " now takes " << e.value << " min\n";
+        printEvent(e.time, "Travel time", NONE, road + " now takes " + std::to_string(e.value) + " min");
     else
-        std::cout << (e.type == BLOCK ? " blocked\n" : " reopened\n");
+        printEvent(e.time, e.type == BLOCK ? "Road closed" : "Road open", NONE, road);
     Timer::time_point start = beginDecision();
     bool ok = replanAfterRoadChange(e.location, e.otherLocation, e.time);
     endDecision(start);
@@ -300,6 +357,7 @@ static bool replan(const Event& e)
 
 bool applyEvent(const Event& e)
 {
+    const std::string value = std::to_string(e.value);
     switch (e.type) {
     case ARRIVE: {
         Emergency call;
@@ -311,8 +369,8 @@ bool applyEvent(const Event& e)
         call.arrivalTime = e.time;
         if (!addEmergency(call))
             return false;
-        std::cout << "t=" << e.time << "  E" << e.id << " arrived at location "
-                  << e.location << " | severity " << e.value << '\n';
+        printEvent(e.time, "New call", e.id, "Location " + std::to_string(e.location)
+                   + "  |  Severity " + value + (e.required == ADVANCED ? "  |  Needs advanced" : "  |  Needs basic"));
         return true;
     }
     case SEVERITY: {
@@ -321,13 +379,13 @@ bool applyEvent(const Event& e)
         if (!call || e.value < 1 || e.value > 5)
             return false;
         if (call->status != PENDING) {
-            std::cout << "t=" << e.time << "  Skipped SEVERITY " << e.value
-                      << " for E" << e.id << " (" << statusText(call->status) << ")\n";
+            ++skippedEvents;
+            printEvent(e.time, "Skipped", e.id, "Severity " + value + " - already " + statusText(call->status));
             return true;
         }
         if (!updateSeverity(e.id, e.value))
             return false;
-        std::cout << "t=" << e.time << "  E" << e.id << " severity changed to " << e.value << '\n';
+        printEvent(e.time, "Severity", e.id, "Changed to " + value);
         return true;
     }
     case OFFLINE:
@@ -347,30 +405,35 @@ bool applyEvent(const Event& e)
         const Hospital* hospital = findHospital(e.id);
         if (!hospital || e.value <= 0)
             return false;
+        std::string target = "H" + std::to_string(e.id);
         if (e.value > hospital->occupied) {
-            std::cout << "t=" << e.time << "  Skipped FREE_BEDS " << e.value
-                      << " for H" << e.id << " (occupied " << hospital->occupied << ")\n";
+            ++skippedEvents;
+            printEvent(e.time, "Skipped", NONE, target + " cannot free " + value
+                       + " (" + std::to_string(hospital->occupied) + " occupied)");
             return true;
         }
         if (!freeBeds(e.id, e.value))
             return false;
-        std::cout << "t=" << e.time << "  H" << e.id << " freed " << e.value
-                  << (e.value == 1 ? " bed\n" : " beds\n");
+        printEvent(e.time, "Beds freed", NONE, target + " freed " + value
+                   + (e.value == 1 ? " bed" : " beds"));
         return true;
     }
     case SET_CAPACITY: {
         const Hospital* hospital = findHospital(e.id);
         if (!hospital || e.value < 0)
             return false;
+        std::string target = "H" + std::to_string(e.id);
         if (e.value < hospital->occupied + hospital->reserved) {
-            std::cout << "t=" << e.time << "  Skipped SET_CAPACITY " << e.value
-                      << " for H" << e.id << " (occupied " << hospital->occupied
-                      << ", reserved " << hospital->reserved << ")\n";
+            ++skippedEvents;
+            printEvent(e.time, "Skipped", NONE, target + " capacity " + value + " ("
+                       + std::to_string(hospital->occupied) + " occupied, "
+                       + std::to_string(hospital->reserved) + " reserved)");
             return true;
         }
         if (!setHospitalCapacity(e.id, e.value))
             return false;
-        std::cout << "t=" << e.time << "  H" << e.id << " capacity set to " << e.value << '\n';
+        printEvent(e.time, "Capacity", NONE, target + " now has " + value
+                   + (e.value == 1 ? " bed" : " beds"));
         return true;
     }
     default:
@@ -384,11 +447,11 @@ static const char* reasonText(DispatchResult result)
     switch (result) {
     case DISPATCHED:        return "dispatched";
     case NOT_PENDING:       return "not pending";
-    case NO_CAPABLE_UNIT:   return "no capable ambulance";
-    case NO_FREE_UNIT:      return "no free ambulance";
-    case NO_PATIENT_ROUTE:  return "no route to patient";
-    case NO_FREE_BED:       return "no free hospital bed";
-    case NO_HOSPITAL_ROUTE: return "no route to hospital";
+    case NO_CAPABLE_UNIT:   return "No capable ambulance";
+    case NO_FREE_UNIT:      return "No free ambulance";
+    case NO_PATIENT_ROUTE:  return "No route to patient";
+    case NO_FREE_BED:       return "No free hospital bed";
+    case NO_HOSPITAL_ROUTE: return "No route to hospital";
     default:                return "not implemented";
     }
 }
@@ -424,8 +487,7 @@ static bool dispatchPending(Strategy strategy)
             if (result == DISPATCHED)
                 progress = true;
             else if (lastReason[slot] != result)
-                std::cout << "t=" << currentTime << "  E" << call->id
-                          << " pending: " << reasonText(result) << '\n';
+                printEvent(currentTime, "Waiting", call->id, reasonText(result));
             lastReason[slot] = result;
         }
         endDecision(start, count > 0);
@@ -464,72 +526,74 @@ static void collectMetrics(Metrics& m)
     }
     m.decisionMicros = decisionNanos / 1000;
     m.decisionCount = decisionCount;
+    m.endMinute = currentTime;
+    m.skipped = skippedEvents;
 }
 
-static void printMean(const char* label, long long total, int count,
-                      const char* unit)
+static void printTimelineHeader(Strategy strategy)
 {
-    std::cout << label << ": ";
-    if (count == 0)
-        std::cout << "N/A (0 samples)\n";
-    else
-        std::cout << static_cast<double>(total) / count << ' ' << unit
-                  << " (" << total << " / " << count << ")\n";
+    std::cout << '\n' << (strategy == PRIORITY
+        ? "  1 / 2    PRIORITY    Highest priority score first"
+        : "  2 / 2    FCFS        First come, first served") << '\n'
+        << std::string(REPORT_WIDTH, '-') << '\n';
+    printColumns("Minute", "Event", "Case");
+    std::cout << "Details\n" << std::string(REPORT_WIDTH, '-') << '\n';
 }
 
-static void printReport(Strategy strategy, const Metrics& m)
+static void printUnfinished()
 {
-    std::cout << "\n--- " << (strategy == FCFS ? "FCFS" : "PRIORITY")
-              << " results, clock ended at t=" << currentTime << " ---\n";
-    std::cout << "Arrivals " << m.arrivals << ", assigned " << m.assigned
-              << '/' << m.arrivals << ", picked up " << m.reached
-              << ", delivered " << m.delivered << ", pending " << m.pending
-              << '\n';
-    printMean("Mean response", m.totalResponse, m.reached, "min");
-    printMean("Mean wait", m.totalWait, m.assigned, "min");
-    std::cout << "Max wait: ";
-    if (m.assigned == 0)
-        std::cout << "N/A\n";
-    else
-        std::cout << m.maxWait << " min\n";
-    std::cout << "Decision/replanning total: " << m.decisionMicros << " us\n";
-    printMean("Mean per timed operation", m.decisionMicros, m.decisionCount,
-              "us");
-
+    std::cout << "\n  UNFINISHED CASES\n";
     for (int i = 0; i < MAX_EMERGENCIES; ++i) {
         const Emergency* call = emergencyAt(i);
-        if (call == nullptr)
+        if (!call)
             break;
         if (call->status == DELIVERED)
             continue;
-        std::cout << "Unfinished E" << call->id << ": "
-                  << statusText(call->status);
-        if (call->status == PENDING) {
-            std::cout << ", waited " << currentTime - call->arrivalTime
-                      << " min";
-            std::cout << ", " << reasonText(lastReason[i]);
-        } else {
-            std::cout << ", no further transition scheduled";
-        }
-        std::cout << '\n';
+        printColumns("", call->status == PENDING ? "Waiting" : "On hold",
+                     "E" + std::to_string(call->id));
+        if (call->status == PENDING)
+            printMessage(std::to_string(currentTime - call->arrivalTime)
+                         + " min waiting - " + reasonText(lastReason[i]));
+        else
+            printMessage("Patient " + statusText(call->status) + " - no further trip scheduled");
     }
 }
 
-static bool runError(const char* message)
+static std::string eventDescription(const Event& e)
 {
-    std::cerr << "Simulation stopped at t=" << currentTime << ": " << message
-              << '\n';
+    std::string id = std::to_string(e.id);
+    switch (e.type) {
+    case ARRIVE:       return "ARRIVE for E" + id;
+    case SEVERITY:     return "SEVERITY for E" + id;
+    case ONLINE:       return "ONLINE for A" + id;
+    case OFFLINE:      return "OFFLINE for A" + id;
+    case FREE_BEDS:    return "FREE_BEDS for H" + id;
+    case SET_CAPACITY: return "SET_CAPACITY for H" + id;
+    case BLOCK:
+    case REOPEN:
+    case COST: {
+        std::string action = e.type == BLOCK ? "BLOCK" : (e.type == REOPEN ? "REOPEN" : "COST");
+        return action + " on road " + std::to_string(e.location) + " <-> " + std::to_string(e.otherLocation);
+    }
+    default: return "unknown event";
+    }
+}
+
+static bool runError(const std::string& message)
+{
+    std::cerr << "\nSimulation stopped at minute " << currentTime << " - " << message << '\n';
     return false;
 }
 
-bool runSimulation(const char* path, Strategy strategy, Metrics& results)
+bool runSimulation(const char* path, Strategy strategy, Metrics& results, bool detailed)
 {
     results = Metrics();
     if (!loadScenario(path))           // this also resets
         return false;
 
-    std::cout << (strategy == FCFS ? "\n=== FCFS | earliest arrival first ===\n"
-                                   : "\n=== PRIORITY | highest key first ===\n");
+    showTimeline = detailed;
+    if (showTimeline)
+        printTimelineHeader(strategy);
 
     while (true) {
         Event e;
@@ -550,11 +614,8 @@ bool runSimulation(const char* path, Strategy strategy, Metrics& results)
         // then apply this minute's events in file order
         while (peekEvent(e) && e.time == currentTime) {
             dequeueEvent(e);
-            if (!applyEvent(e)) {
-                std::cerr << "Rejected event: type " << e.type << ", id "
-                          << e.id << '\n';
-                return runError("event could not be applied");
-            }
+            if (!applyEvent(e))
+                return runError("Rejected " + eventDescription(e));
         }
         if (!settle(external == currentTime))
             return runError("transition processing failed");
@@ -563,9 +624,12 @@ bool runSimulation(const char* path, Strategy strategy, Metrics& results)
             return runError("dispatch failed");
     }
 
-    Metrics totals;
-    collectMetrics(totals);
-    printReport(strategy, totals);
-    results = totals;
+    collectMetrics(results);
+    if (showTimeline) {
+        if (results.arrivals == 0)
+            std::cout << "  No emergency calls received.\n";
+        if (results.delivered < results.arrivals)
+            printUnfinished();
+    }
     return true;
 }

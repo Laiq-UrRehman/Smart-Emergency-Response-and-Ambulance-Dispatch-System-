@@ -1,6 +1,8 @@
 #ifndef AMBULANCE_COMMON_H
 #define AMBULANCE_COMMON_H
 
+#include <string>
+
 // IDs are positive within each record type. Locations and array slots start at 0.
 const int NONE = -1;                 // Missing ID, index, time or count
 const int MAX_LOCATIONS = 64;
@@ -97,6 +99,8 @@ struct Metrics {
     long long totalResponse = 0;
     long long decisionMicros = 0;
     int decisionCount = 0;
+    int endMinute = 0;
+    int skipped = 0;
 };
 
 // Mutations return true only on success. Lookups are read-only and can fail.
@@ -142,6 +146,11 @@ bool enqueueEvent(const Event& event);
 bool peekEvent(Event& event);
 bool dequeueEvent(Event& event);
 bool applyEvent(const Event& event); // True for applied events and logged skips.
-bool runSimulation(const char* path, Strategy strategy, Metrics& results);
+bool runSimulation(const char* path, Strategy strategy, Metrics& results, bool detailed = true);
+
+// Shared console layout for the simulation and dispatch modules.
+const int REPORT_WIDTH = 78;
+void printEvent(int minute, const char* action, int caseId, const std::string& details);
+void printDetail(const std::string& details);
 
 #endif
