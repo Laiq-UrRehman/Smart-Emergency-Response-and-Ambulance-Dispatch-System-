@@ -130,6 +130,7 @@ void resetDispatch();
 bool addAmbulance(const Ambulance& ambulance);
 bool addHospital(const Hospital& hospital);
 const Ambulance* ambulanceAt(int index);
+const Hospital* hospitalAt(int index);
 const Hospital* findHospital(int id);
 DispatchResult tryDispatch(int emergencyId, int now);
 bool setAmbulanceInService(int id, bool inService, int now);
@@ -150,6 +151,8 @@ bool runSimulation(const char* path, Strategy strategy, Metrics& results, bool d
 
 // Shared console layout for the simulation and dispatch modules.
 const int REPORT_WIDTH = 78;
+std::string locationName(int location);
+std::string hospitalName(int id);
 void printEvent(int minute, const char* action, int caseId, const std::string& details);
 void printDetail(const std::string& details);
 

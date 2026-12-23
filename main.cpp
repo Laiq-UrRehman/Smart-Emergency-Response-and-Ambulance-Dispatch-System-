@@ -104,10 +104,7 @@ int main(int argc, char* argv[])
     std::cout << '\n' << std::string(REPORT_WIDTH, '=') << "\n  AMBULANCE DISPATCH    /    "
               << name << '\n';
     if (detailed) {
-        std::cout << std::string(REPORT_WIDTH, '=') << '\n'
-                  << "  E = emergency    A = ambulance    H = hospital    Severity 5 = highest\n"
-                  << "  Routes show location IDs. The fastest hospital with a free bed is chosen.\n"
-                  << "  Unit score = pickup minutes (+5 for advanced units on basic calls).\n";
+        std::cout << std::string(REPORT_WIDTH, '=') << '\n';
     }
 
     Metrics priority, fcfs;

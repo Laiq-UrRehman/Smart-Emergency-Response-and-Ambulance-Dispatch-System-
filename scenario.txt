@@ -1,7 +1,15 @@
-# Synthetic worked example. Times are simulated minutes.
-# Locations: 0 Station A, 1 Station B, 2 Market, 3 Colony, 4 H1, 5 H2.
-# Numeric IDs are local to each type (ambulance 1 = A1, emergency 1 = E1).
+# Islamabad classroom simulation. Place names are real.
+# Roads, travel times, closures, ambulance bases and bed counts are illustrative.
 LOCATIONS 6
+CITY Islamabad
+
+# LOCATION id short name | optional full name for the starting resources
+LOCATION 0 G-9
+LOCATION 1 I-9
+LOCATION 2 G-8
+LOCATION 3 I-8
+LOCATION 4 PIMS | Pakistan Institute of Medical Sciences (PIMS), G-8/3
+LOCATION 5 Shifa | Shifa International Hospital, H-8/4
 
 # ROAD from to minutes (one row covers both directions)
 ROAD 0 2 4
@@ -12,21 +20,22 @@ ROAD 3 5 4
 ROAD 1 3 6
 ROAD 2 5 12
 
-# AMBULANCE id location capability
+# A1 starts in G-9 and A2 starts in I-9.
 AMBULANCE 1 0 BASIC
 AMBULANCE 2 1 ADVANCED
 
-# HOSPITAL id location totalBeds occupiedBeds (initial reservations = 0)
+# H1 (PIMS) starts full. H2 (Shifa) has two free beds.
+# HOSPITAL id location totalBeds occupiedBeds
 HOSPITAL 1 4 1 1
 HOSPITAL 2 5 2 0
 
 # AT minute ARRIVE id location severity capability
-# AT minute BLOCK from to
-# Apply all four minute-0 events in this order before dispatch.
+# At minute 0 the direct G-8 to I-8 link closes in both directions.
+# A1 can still reach I-8 via G-8 and I-9.
 AT 0 ARRIVE 1 2 5 ADVANCED
 AT 0 ARRIVE 2 3 3 BASIC
 AT 0 BLOCK 2 3
 AT 0 ARRIVE 3 3 5 ADVANCED
 
-# AT minute FREE_BEDS hospitalId count
+# At minute 20 Shifa releases one occupied bed.
 AT 20 FREE_BEDS 2 1

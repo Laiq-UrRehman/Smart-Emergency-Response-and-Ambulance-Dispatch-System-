@@ -23,9 +23,11 @@ g++ -std=c++11 main.cpp graph.cpp emergency.cpp dispatch.cpp simulation.cpp -o a
 | Another file | `./ambulance test.txt` | `.\ambulance.exe test.txt` |
 | Comparison only | `./ambulance test.txt --summary` | `.\ambulance.exe test.txt --summary` |
 
-The default view groups events by simulated minute. A blank minute repeats
-the time above it. Each dispatch lists the ambulance, destination and total
-travel time. The indented rows show the route and minutes for each leg.
+The default view starts with ambulance bases and hospital bed availability.
+The timeline shows the minute of every event. A blank Case column means the
+event concerns a road or resource. Each dispatch lists the ambulance,
+destination and total travel time, followed by the route and minutes for
+each leg.
 The final table compares PRIORITY and FCFS side by side. Patient times are
 in minutes and the program's processing times are in microseconds.
 
@@ -38,18 +40,29 @@ at most one file path. Unreadable files, invalid input and processing errors
 produce a nonzero exit code. A valid scenario may end with unfinished cases
 if no further event or trip can change their status.
 
-## Check the supplied example
+## Check the Islamabad example
 
-Locations 0 and 1 are stations A and B, 2 is Market, 3 is Colony, and 4 and 5
-are hospitals H1 and H2. H1 starts full. H2 has two available beds.
+The example uses real place names. Ambulance bases, road links, travel times,
+closures and bed counts are simulated for this exercise.
+
+| Location ID | Display name | Role in the simulation |
+|---:|---|---|
+| 0 | G-9 | A1 starts here with basic capability |
+| 1 | I-9 | A2 starts here with advanced capability |
+| 2 | G-8 | E1 needs an advanced ambulance |
+| 3 | I-8 | E2 needs a basic ambulance and E3 needs an advanced one |
+| 4 | PIMS | H1, [Pakistan Institute of Medical Sciences](https://www.pims.gov.pk/contact.php), G-8/3, starts full |
+| 5 | Shifa | H2, [Shifa International Hospital](https://shifa.com.pk/contact-us), H-8/4, starts with two free beds |
 
 | Case | Ambulance | Route to patient | Route to hospital | Assigned | Picked up | Delivered |
 |---|---|---|---|---:|---:|---:|
-| E1 | A2 | 1 → 2 | 2 → 5 (H2) | 0 | 7 | 19 |
-| E2 | A1 | 0 → 2 → 1 → 3 | 3 → 5 (H2) | 0 | 17 | 21 |
-| E3 | A2 | 5 → 3 | 3 → 5 (H2) | 20 | 24 | 28 |
+| E1 | A2 | I-9 → G-8 | G-8 → Shifa | 0 | 7 | 19 |
+| E2 | A1 | G-9 → G-8 → I-9 → I-8 | I-8 → Shifa | 0 | 17 | 21 |
+| E3 | A2 | Shifa → I-8 | I-8 → Shifa | 20 | 24 | 28 |
 
-At minute 0, the Market–Colony road closes before dispatch. E1 wins the
+At minute 0, `AT 0 BLOCK 2 3` closes the direct link between G-8 and I-8 in
+both directions. Other roads remain open. A1 reaches I-8 via G-8 and I-9,
+taking 4 + 7 + 6 = 17 minutes instead of the usual 9. E1 wins the
 critical tie by ID and takes the only advanced ambulance. PRIORITY then
 checks E3, leaves it waiting and sends A1 to E2 along the detour. FCFS checks
 E2 before E3. Both strategies produce the times above.
@@ -171,7 +184,8 @@ lines starting with `#`. Load the map and resources before the first `AT`.
 Keep event times in nondecreasing order. A malformed record produces a line
 number. An event that fails during the run produces a simulated time.
 
-Use uppercase keywords and unsigned integers of at most six digits. The limits
+Use uppercase keywords and unsigned integers of at most six digits for numeric
+fields. Names can contain spaces. The limits
 are 64 locations, 512 roads, 64 ambulances, 32 hospitals, 1,000 emergencies
 and 5,000 external events. Event times range from 0 through 100,000 minutes.
 Trips can finish later.
@@ -179,6 +193,8 @@ Trips can finish later.
 | Record | Meaning |
 |---|---|
 | `LOCATIONS n` | First line of data. Locations are 0 through n−1. |
+| `CITY name` | Optional city shown in the report, up to 40 characters |
+| `LOCATION id name` | Optional location label of up to 32 characters. Add a vertical bar and a full hospital name of up to 52 characters for the opening list. |
 | `ROAD from to minutes` | Distinct endpoints, initially open, 0–1,000 minutes, one row per pair |
 | `AMBULANCE id location capability` | Initially in service, BASIC or ADVANCED |
 | `HOSPITAL id location capacity occupied` | Total and occupied beds, zero reservations |
@@ -189,6 +205,11 @@ Trips can finish later.
 | `AT t COST from to minutes` | Change travel time while preserving block status |
 | `AT t FREE_BEDS id count` | Free a positive number of occupied beds |
 | `AT t SET_CAPACITY id total` | Set total hospital capacity |
+
+For example, `LOCATION 5 Shifa | Shifa International Hospital, H-8/4`
+uses Shifa on routes. Enter names after `LOCATIONS` and before the first
+`AT`. Keep the numeric IDs in roads, resources and events. Existing files
+without names still work.
 
 ### When an event no longer applies
 

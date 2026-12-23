@@ -15,11 +15,15 @@ static int head = 0;                  // front of queue
 static int eventCount = 0;
 static int lastQueuedTime = 0;        // events must be in time order
 
+// Optional display names belong to the loaded scenario. Graph IDs stay numeric.
+static std::string city;
+static std::string places[MAX_LOCATIONS];
+static std::string fullNames[MAX_LOCATIONS];
+
 static long long decisionNanos = 0;
 static int decisionCount = 0;
 static int skippedEvents = 0;
 static bool showTimeline = true;
-static int lastPrintedMinute = NONE;
 
 static int pendingIds[MAX_EMERGENCIES];
 static DispatchResult lastReason[MAX_EMERGENCIES];
@@ -97,7 +101,11 @@ void resetSimulation()
     decisionNanos = 0;
     decisionCount = 0;
     skippedEvents = 0;
-    lastPrintedMinute = NONE;
+    city.clear();
+    for (int i = 0; i < MAX_LOCATIONS; ++i) {
+        places[i].clear();
+        fullNames[i].clear();
+    }
     for (int i = 0; i < MAX_EMERGENCIES; ++i)
         lastReason[i] = NOT_IMPLEMENTED;
     resetGraph();
@@ -134,6 +142,35 @@ static bool toCapability(const std::string& text, Capability& capability)
 static bool isLocation(int location, int locations)
 {
     return location >= 0 && location < locations;
+}
+
+std::string locationName(int location)
+{
+    if (isLocation(location, MAX_LOCATIONS) && !places[location].empty())
+        return places[location];
+    return "Location " + std::to_string(location);
+}
+
+std::string hospitalName(int id)
+{
+    std::string code = "H" + std::to_string(id);
+    const Hospital* hospital = findHospital(id);
+    if (!hospital || places[hospital->location].empty())
+        return code;
+    return places[hospital->location] + " (" + code + ")";
+}
+
+// Read a name up to the optional separator, trimming spaces at both ends.
+static std::string readName(std::istringstream& in)
+{
+    std::string name;
+    std::getline(in >> std::ws, name, '|');
+    name.erase(name.find_last_not_of(" \t\r") + 1);
+    // Keep labels on one line and prevent tabs or terminal controls in the table.
+    for (char c : name)
+        if (static_cast<unsigned char>(c) < 32 || c == 127)
+            return "";
+    return name;
 }
 
 // reads an AT line
@@ -215,11 +252,36 @@ bool loadScenario(const char* path)
 
         std::istringstream in(text);
         std::string word[MAX_WORDS];
-        int words = 0;
+        if (!(in >> word[0]) || word[0][0] == '#')
+            continue;
+        if (word[0] == "CITY" || word[0] == "LOCATION") {
+            if (locations == 0 || eventsStarted)
+                return loadError(line, "names must follow LOCATIONS and precede events");
+            if (word[0] == "CITY") {
+                std::string name = readName(in);
+                if (!city.empty() || name.empty() || name.size() > 40 || !in.eof())
+                    return loadError(line, "invalid or repeated CITY");
+                city = name;
+            } else {
+                int id;
+                if (!(in >> word[1]) || !toInt(word[1], id) || !isLocation(id, locations)
+                    || !places[id].empty())
+                    return loadError(line, "invalid or repeated LOCATION");
+                places[id] = readName(in);
+                if (places[id].empty() || places[id].size() > 32)
+                    return loadError(line, "invalid location name");
+                if (!in.eof()) {
+                    fullNames[id] = readName(in);
+                    if (fullNames[id].empty() || fullNames[id].size() > 52 || !in.eof())
+                        return loadError(line, "invalid full location name");
+                }
+            }
+            continue;
+        }
+
+        int words = 1;
         while (words < MAX_WORDS && in >> word[words])
             ++words;
-        if (words == 0 || word[0][0] == '#')
-            continue;
         if (words == MAX_WORDS)
             return loadError(line, "too many fields");
 
@@ -316,9 +378,8 @@ void printEvent(int minute, const char* action, int caseId, const std::string& d
 {
     if (!showTimeline)
         return;
-    printColumns(minute == lastPrintedMinute ? "" : std::to_string(minute),
-                 action, caseId == NONE ? "-" : "E" + std::to_string(caseId));
-    lastPrintedMinute = minute;
+    printColumns(std::to_string(minute), action,
+                 caseId == NONE ? "" : "E" + std::to_string(caseId));
     printMessage(details);
 }
 
@@ -344,11 +405,12 @@ static std::string statusText(EmergencyStatus status)
 // applying events
 static bool replan(const Event& e)
 {
-    std::string road = std::to_string(e.location) + " <-> " + std::to_string(e.otherLocation);
+    std::string road = locationName(e.location) + " to " + locationName(e.otherLocation);
     if (e.type == COST)
-        printEvent(e.time, "Travel time", NONE, road + " now takes " + std::to_string(e.value) + " min");
+        printEvent(e.time, "Travel time", NONE, road + " now takes " + std::to_string(e.value) + " min each way");
     else
-        printEvent(e.time, e.type == BLOCK ? "Road closed" : "Road open", NONE, road);
+        printEvent(e.time, e.type == BLOCK ? "Road closed" : "Road open", NONE,
+                   road + (e.type == BLOCK ? " blocked in both directions" : " reopened in both directions"));
     Timer::time_point start = beginDecision();
     bool ok = replanAfterRoadChange(e.location, e.otherLocation, e.time);
     endDecision(start);
@@ -369,8 +431,8 @@ bool applyEvent(const Event& e)
         call.arrivalTime = e.time;
         if (!addEmergency(call))
             return false;
-        printEvent(e.time, "New call", e.id, "Location " + std::to_string(e.location)
-                   + "  |  Severity " + value + (e.required == ADVANCED ? "  |  Needs advanced" : "  |  Needs basic"));
+        printEvent(e.time, "New call", e.id, locationName(e.location)
+                   + "  |  Severity " + value + "/5  |  " + (e.required == ADVANCED ? "Advanced unit" : "Basic unit"));
         return true;
     }
     case SEVERITY: {
@@ -405,7 +467,7 @@ bool applyEvent(const Event& e)
         const Hospital* hospital = findHospital(e.id);
         if (!hospital || e.value <= 0)
             return false;
-        std::string target = "H" + std::to_string(e.id);
+        std::string target = hospitalName(e.id);
         if (e.value > hospital->occupied) {
             ++skippedEvents;
             printEvent(e.time, "Skipped", NONE, target + " cannot free " + value
@@ -422,12 +484,12 @@ bool applyEvent(const Event& e)
         const Hospital* hospital = findHospital(e.id);
         if (!hospital || e.value < 0)
             return false;
-        std::string target = "H" + std::to_string(e.id);
+        std::string target = hospitalName(e.id);
         if (e.value < hospital->occupied + hospital->reserved) {
             ++skippedEvents;
-            printEvent(e.time, "Skipped", NONE, target + " capacity " + value + " ("
-                       + std::to_string(hospital->occupied) + " occupied, "
-                       + std::to_string(hospital->reserved) + " reserved)");
+            printEvent(e.time, "Skipped", NONE, target + " cannot reduce capacity to " + value);
+            printDetail("  " + std::to_string(hospital->occupied) + " occupied + "
+                        + std::to_string(hospital->reserved) + " reserved");
             return true;
         }
         if (!setHospitalCapacity(e.id, e.value))
@@ -486,8 +548,12 @@ static bool dispatchPending(Strategy strategy)
             }
             if (result == DISPATCHED)
                 progress = true;
-            else if (lastReason[slot] != result)
-                printEvent(currentTime, "Waiting", call->id, reasonText(result));
+            else if (lastReason[slot] != result) {
+                const char* reason = reasonText(result);
+                if (result == NO_FREE_UNIT && call->required == ADVANCED)
+                    reason = "No advanced ambulance is free";
+                printEvent(currentTime, "Waiting", call->id, reason);
+            }
             lastReason[slot] = result;
         }
         endDecision(start, count > 0);
@@ -530,6 +596,43 @@ static void collectMetrics(Metrics& m)
     m.skipped = skippedEvents;
 }
 
+// Both strategies start from the same resources, so list them only once.
+static void printStartingResources()
+{
+    std::cout << "  Times, closures and bed counts are simulated.\n";
+    if (ambulanceAt(0)) {
+        std::cout << "\n  AMBULANCES AT START\n";
+        for (int i = 0; i < MAX_AMBULANCES; ++i) {
+            const Ambulance* a = ambulanceAt(i);
+            if (!a)
+                break;
+            std::cout << "  " << std::left << std::setw(9) << "A" + std::to_string(a->id)
+                      << std::setw(12) << (a->capability == ADVANCED ? "Advanced" : "Basic")
+                      << std::right << "at " << locationName(a->location) << '\n';
+        }
+    }
+    if (hospitalAt(0)) {
+        std::cout << "\n  " << std::left << std::setw(62) << "HOSPITALS AT START"
+                  << std::right << std::setw(14) << "FREE BEDS" << '\n';
+        for (int i = 0; i < MAX_HOSPITALS; ++i) {
+            const Hospital* h = hospitalAt(i);
+            if (!h)
+                break;
+            std::string name = fullNames[h->location];
+            if (name.empty())
+                name = locationName(h->location);
+            int free = h->capacity - h->occupied - h->reserved;
+            std::string beds = std::to_string(free) + "/" + std::to_string(h->capacity);
+            if (free == 0)
+                beds += " FULL";
+            std::cout << "  " << std::left << std::setw(9) << "H" + std::to_string(h->id)
+                      << std::setw(53) << name << std::right << std::setw(14) << beds << '\n';
+        }
+    }
+    std::cout << "\n  E = emergency call. Severity 5 is the most urgent.\n"
+              << "  We choose the quickest route to a hospital with a free bed.\n";
+}
+
 static void printTimelineHeader(Strategy strategy)
 {
     std::cout << '\n' << (strategy == PRIORITY
@@ -567,13 +670,13 @@ static std::string eventDescription(const Event& e)
     case SEVERITY:     return "SEVERITY for E" + id;
     case ONLINE:       return "ONLINE for A" + id;
     case OFFLINE:      return "OFFLINE for A" + id;
-    case FREE_BEDS:    return "FREE_BEDS for H" + id;
-    case SET_CAPACITY: return "SET_CAPACITY for H" + id;
+    case FREE_BEDS:    return "FREE_BEDS for " + hospitalName(e.id);
+    case SET_CAPACITY: return "SET_CAPACITY for " + hospitalName(e.id);
     case BLOCK:
     case REOPEN:
     case COST: {
         std::string action = e.type == BLOCK ? "BLOCK" : (e.type == REOPEN ? "REOPEN" : "COST");
-        return action + " on road " + std::to_string(e.location) + " <-> " + std::to_string(e.otherLocation);
+        return action + " on road " + locationName(e.location) + " to " + locationName(e.otherLocation);
     }
     default: return "unknown event";
     }
@@ -592,6 +695,12 @@ bool runSimulation(const char* path, Strategy strategy, Metrics& results, bool d
         return false;
 
     showTimeline = detailed;
+    if (strategy == PRIORITY) {
+        if (!city.empty())
+            std::cout << "  " << city << "  |  Dispatch simulation\n";
+        if (showTimeline)
+            printStartingResources();
+    }
     if (showTimeline)
         printTimelineHeader(strategy);
 

@@ -87,10 +87,16 @@ const Ambulance* ambulanceAt(int index)
     return &ambulances[index];
 }
 
+const Hospital* hospitalAt(int index)
+{
+    if (index < 0 || index >= hospitalCount)
+        return nullptr;
+    return &hospitals[index];
+}
+
 const Hospital* findHospital(int id)
 {
-    int h = hospitalIndex(id);
-    return h == NONE ? nullptr : &hospitals[h];
+    return hospitalAt(hospitalIndex(id));
 }
 
 bool freeBeds(int hospitalId, int count)
@@ -189,12 +195,12 @@ static bool canDivert(int emergencyId)
 static void printRoute(const char* leg, const Route& route)
 {
     std::ostringstream line;
-    line << "  " << std::left << std::setw(9) << leg << std::right
-         << std::setw(5) << route.minutes << " min   ";
+    line << std::left << std::setw(11) << leg << std::right
+         << ' ' << std::setw(3) << route.minutes << " min  ";
     for (int i = 0; i < route.length; ++i) {
         if (i > 0)
             line << " -> ";
-        line << route.locations[i];
+        line << locationName(route.locations[i]);
     }
     printDetail(line.str());
 }
@@ -206,10 +212,10 @@ static void printAssignment(int unit, const Emergency& e, int now, int displaced
     int travel = job.toPatient.minutes + job.toHospital.minutes;
     std::string unitName = "A" + std::to_string(a.id)
                          + (a.capability == ADVANCED ? " (advanced)" : " (basic)");
-    printEvent(now, "Dispatched", e.id, unitName + " -> H" + std::to_string(job.hospitalId)
-               + "  |  " + std::to_string(travel) + " min");
-    printRoute("Pickup", job.toPatient);
-    printRoute("Hospital", job.toHospital);
+    printEvent(now, "Dispatched", e.id, unitName + " to " + hospitalName(job.hospitalId)
+               + " | " + std::to_string(travel) + " min total");
+    printRoute("To patient", job.toPatient);
+    printRoute("To hospital", job.toHospital);
     if (a.capability == ADVANCED && e.required == BASIC)
         printDetail("  Score " + std::to_string(job.toPatient.minutes)
                     + " + 5 = " + std::to_string(job.toPatient.minutes + 5) + " (selection only)");
@@ -361,13 +367,16 @@ static bool advanceUnit(int unit)
         --hospitals[h].reserved;
         ++hospitals[h].occupied;
         int free = hospitals[h].capacity - hospitals[h].occupied - hospitals[h].reserved;
-        printEvent(job.nextTime, "Delivered", job.emergencyId, unitName + " at H"
-                   + std::to_string(job.hospitalId) + "  |  " + std::to_string(free)
+        printEvent(job.nextTime, "Delivered", job.emergencyId, unitName + " at "
+                   + hospitalName(job.hospitalId) + "  |  " + std::to_string(free)
                    + (free == 1 ? " free bed" : " free beds"));
+        if (free == 0 && hospitals[h].reserved > 0)
+            printDetail("  " + std::to_string(hospitals[h].occupied)
+                        + " occupied + " + std::to_string(hospitals[h].reserved) + " reserved");
         trip = Trip();
     } else {
-        printEvent(job.nextTime, "Picked up", job.emergencyId, unitName + " at location "
-                   + std::to_string(ambulances[unit].location));
+        printEvent(job.nextTime, "Picked up", job.emergencyId, unitName + " at "
+                   + locationName(ambulances[unit].location) + ", heading to " + hospitalName(job.hospitalId));
         startLeg(trip, true);
     }
     return true;
@@ -420,10 +429,10 @@ static bool replanTrip(int unit, int now, bool changePickup)
         startLeg(planned, true);
     replaceTrip(unit, planned);
     printEvent(now, "Rerouted", job.emergencyId, "A" + std::to_string(ambulances[unit].id)
-               + " -> H" + std::to_string(job.hospitalId));
+               + " to " + hospitalName(job.hospitalId));
     if (!onBoard && changePickup)
-        printRoute("Pickup", job.toPatient);
-    printRoute("Hospital", job.toHospital);
+        printRoute("To patient", job.toPatient);
+    printRoute("To hospital", job.toHospital);
     return true;
 }
 
