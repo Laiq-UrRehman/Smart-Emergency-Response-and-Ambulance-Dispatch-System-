@@ -1,12 +1,19 @@
 #include "common.h"
 #include <iostream>
 
-int main()
+int main(int argc, char* argv[])
 {
-    resetSimulation();
-    std::cout << "Ambulance Dispatch System - Project Initialized\n";
-    std::cout << "Core modules are under development.\n";
+    if (argc > 2) {
+        std::cerr << "Usage: ambulance [scenario-file]\n";
+        return 1;
+    }
 
-    // TODO (integration): call runSimulation for PRIORITY and FCFS after all modules work.
+    const char* path = argc == 2 ? argv[1] : "scenario.txt";
+    std::cout << "Ambulance Dispatch System | " << path << '\n';
+    Metrics priority, fcfs;
+    if (!runSimulation(path, PRIORITY, priority))
+        return 1;
+    if (!runSimulation(path, FCFS, fcfs))
+        return 1;
     return 0;
 }

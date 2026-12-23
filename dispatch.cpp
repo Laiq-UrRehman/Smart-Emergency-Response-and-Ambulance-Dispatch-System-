@@ -179,6 +179,36 @@ static bool canDivert(int emergencyId)
     return old && old->status == ASSIGNED && old->severity < 5;
 }
 
+static void printRoute(const Route& route)
+{
+    for (int i = 0; i < route.length; ++i) {
+        if (i > 0)
+            std::cout << " -> ";
+        std::cout << route.locations[i];
+    }
+    std::cout << " (" << route.minutes << " min)";
+}
+
+static void printAssignment(int unit, const Emergency& e, int now, int displaced)
+{
+    const Ambulance& a = ambulances[unit];
+    const Assignment& job = trips[unit].job;
+    std::cout << "t=" << now << "  E" << e.id << " dispatched | severity " << e.severity
+              << ", needs " << (e.required == ADVANCED ? "advanced" : "basic") << '\n';
+    if (displaced != NONE)
+        std::cout << "     No free feasible unit. E" << displaced
+                  << " returned to pending before pickup.\n";
+    std::cout << "     A" << a.id << " (" << (a.capability == ADVANCED ? "advanced" : "basic")
+              << ") to patient: ";
+    printRoute(job.toPatient);
+    std::cout << " | lowest eligible score " << job.toPatient.minutes;
+    if (a.capability == ADVANCED && e.required == BASIC)
+        std::cout << " + 5 = " << job.toPatient.minutes + 5 << " (selection only)";
+    std::cout << "\n     Patient to H" << job.hospitalId << ": ";
+    printRoute(job.toHospital);
+    std::cout << " | fastest reachable hospital with a bed\n";
+}
+
 static bool assignTrip(int unit, const Trip& planned, int now)
 {
     int oldId = trips[unit].job.emergencyId;
@@ -263,7 +293,11 @@ DispatchResult tryDispatch(int emergencyId, int now)
         if (!arrivalTimes(planned.job.toHospital, now + pickup.minutes, planned.hospitalTimes))
             return NO_HOSPITAL_ROUTE;
         startLeg(planned, false);
-        return assignTrip(best, planned, now) ? DISPATCHED : NOT_PENDING;
+        int displaced = trips[best].job.emergencyId;
+        if (!assignTrip(best, planned, now))
+            return NOT_PENDING;
+        printAssignment(best, *e, now, displaced);
+        return DISPATCHED;
     }
     return reason;
 }
@@ -313,12 +347,18 @@ static bool advanceUnit(int unit)
         return false;
 
     ambulances[unit].location = leg.locations[stop];
+    std::cout << "t=" << job.nextTime << "  A" << ambulances[unit].id;
     if (onBoard) {
         int h = hospitalIndex(job.hospitalId);
         --hospitals[h].reserved;
         ++hospitals[h].occupied;
+        int free = hospitals[h].capacity - hospitals[h].occupied - hospitals[h].reserved;
+        std::cout << " delivered E" << job.emergencyId << " to H" << job.hospitalId
+                  << " | free beds: " << free << '\n';
         trip = Trip();
     } else {
+        std::cout << " picked up E" << job.emergencyId << " at location "
+                  << ambulances[unit].location << '\n';
         startLeg(trip, true);
     }
     return true;
@@ -370,6 +410,14 @@ static bool replanTrip(int unit, int now, bool changePickup)
     if (onBoard)
         startLeg(planned, true);
     replaceTrip(unit, planned);
+    std::cout << "t=" << now << "  A" << ambulances[unit].id << " replanned E" << job.emergencyId;
+    if (!onBoard && changePickup) {
+        std::cout << " | to patient: ";
+        printRoute(job.toPatient);
+    }
+    std::cout << " | to H" << job.hospitalId << ": ";
+    printRoute(job.toHospital);
+    std::cout << '\n';
     return true;
 }
 
@@ -381,6 +429,7 @@ bool setAmbulanceInService(int id, bool inService, int now)
     if (ambulances[i].inService == inService)
         return true;
 
+    std::cout << "t=" << now << "  A" << id << (inService ? " online\n" : " offline\n");
     int caseId = trips[i].job.emergencyId;
     if (caseId != NONE) {
         const Emergency* e = findEmergency(caseId);
@@ -389,12 +438,12 @@ bool setAmbulanceInService(int id, bool inService, int now)
         if (!inService && e->status == ASSIGNED) {
             if (!requeue(i, now))
                 return false;
-            std::cout << "E" << caseId << " pending because A" << id << " went offline.\n";
+            std::cout << "t=" << now << "  E" << caseId << " pending because A" << id << " went offline.\n";
         } else if (!inService) {
             pauseTrip(i);
-            std::cout << "E" << caseId << " remains on board offline A" << id << ".\n";
+            std::cout << "t=" << now << "  E" << caseId << " remains on board A" << id << " until it returns to service.\n";
         } else if (!replanTrip(i, now, false)) {
-            std::cout << "E" << caseId << " still waiting on board for a hospital route.\n";
+            std::cout << "t=" << now << "  E" << caseId << " still waiting on board for a hospital route.\n";
         }
     }
     ambulances[i].inService = inService;
@@ -418,7 +467,7 @@ bool replanAfterRoadChange(int from, int to, int now)
 {
     if (now < 0 || from == to || !validLocation(from) || !validLocation(to))
         return false;
-    bool allRouted = true;
+    bool allHandled = true;
     for (int i = 0; i < ambulanceCount; ++i) {
         const Assignment& job = trips[i].job;
         if (job.emergencyId == NONE || !ambulances[i].inService)
@@ -427,7 +476,7 @@ bool replanAfterRoadChange(int from, int to, int now)
         const Emergency* e = findEmergency(job.emergencyId);
         if (!e) {
             pauseTrip(i);
-            allRouted = false;
+            allHandled = false;
             std::cout << "A" << ambulances[i].id << " paused. Emergency record unavailable.\n";
             continue;
         }
@@ -439,19 +488,21 @@ bool replanAfterRoadChange(int from, int to, int now)
         if (replanTrip(i, now, pickupChanged))
             continue;
 
-        allRouted = false;
         int id = job.emergencyId;
         if (onBoard) {
+            if (job.nextTime == NONE)
+                continue;
             pauseTrip(i);
-            std::cout << "E" << id << " held on board. No reachable hospital with a bed.\n";
+            std::cout << "t=" << now << "  E" << id << " held on board. No reachable hospital with a bed.\n";
         } else if (requeue(i, now)) {
-            std::cout << "E" << id << " pending. Road change prevents a complete trip.\n";
+            std::cout << "t=" << now << "  E" << id << " pending. Road change prevents a complete trip.\n";
         } else {
             pauseTrip(i);
+            allHandled = false;
             std::cout << "E" << id << " paused. Could not return the case to pending.\n";
         }
     }
-    return allRouted;
+    return allHandled;
 }
 
 bool processDueTransitions(int now)
@@ -459,11 +510,17 @@ bool processDueTransitions(int now)
     if (now < 0)
         return false;
 
-    for (int i = 0; i < ambulanceCount; ++i) {
-        const Assignment& job = trips[i].job;
-        if (ambulances[i].inService && job.emergencyId != NONE && job.nextTime == NONE)
-            replanTrip(i, now, false);
-    }
+    bool resumed;
+    do {
+        resumed = false;
+        for (int i = 0; i < ambulanceCount; ++i) {
+            const Assignment& job = trips[i].job;
+            if (!ambulances[i].inService || job.emergencyId == NONE || job.nextTime != NONE)
+                continue;
+            if (replanTrip(i, now, false))
+                resumed = true;
+        }
+    } while (resumed);
 
     int unit = nextUnit();
     while (unit != NONE && trips[unit].job.nextTime <= now) {

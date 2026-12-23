@@ -17,18 +17,31 @@ static int lastQueuedTime = 0;        // events must be in time order
 static long long decisionNanos = 0;
 static int decisionCount = 0;
 
-// pending cases from the last dispatch
 static int pendingIds[MAX_EMERGENCIES];
-static DispatchResult outcomes[MAX_EMERGENCIES];
-static int lastPassCount = 0;
+static DispatchResult lastReason[MAX_EMERGENCIES];
 
 typedef std::chrono::steady_clock Timer;
 
-static void addDecisionTime(Timer::time_point start)
+static std::ostringstream trace;
+static std::streambuf* console;
+
+static Timer::time_point beginDecision()
 {
-    decisionNanos += std::chrono::duration_cast<std::chrono::nanoseconds>(
-                         Timer::now() - start).count();
-    ++decisionCount;
+    console = std::cout.rdbuf(trace.rdbuf());
+    return Timer::now();
+}
+
+static void endDecision(Timer::time_point start, bool count = true)
+{
+    Timer::time_point finish = Timer::now();
+    std::cout.rdbuf(console);
+    if (count) {
+        decisionNanos += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                             finish - start).count();
+        ++decisionCount;
+    }
+    std::cout << trace.str();
+    trace.str("");
 }
 
 // circular queue, add and remove are O(1)
@@ -79,7 +92,8 @@ void resetSimulation()
     clearQueue();
     decisionNanos = 0;
     decisionCount = 0;
-    lastPassCount = 0;
+    for (int i = 0; i < MAX_EMERGENCIES; ++i)
+        lastReason[i] = NOT_IMPLEMENTED;
     resetGraph();
     resetEmergencies();
     resetDispatch();
@@ -262,9 +276,14 @@ bool loadScenario(const char* path)
 // applying events
 static bool replan(const Event& e)
 {
-    Timer::time_point start = Timer::now();
+    std::cout << "t=" << e.time << "  Road " << e.location << " <-> " << e.otherLocation;
+    if (e.type == COST)
+        std::cout << " now takes " << e.value << " min\n";
+    else
+        std::cout << (e.type == BLOCK ? " blocked\n" : " reopened\n");
+    Timer::time_point start = beginDecision();
     bool ok = replanAfterRoadChange(e.location, e.otherLocation, e.time);
-    addDecisionTime(start);
+    endDecision(start);
     return ok;
 }
 
@@ -279,15 +298,22 @@ bool applyEvent(const Event& e)
         call.required = e.required;
         call.status = PENDING;
         call.arrivalTime = e.time;
-        return addEmergency(call);
+        if (!addEmergency(call))
+            return false;
+        std::cout << "t=" << e.time << "  E" << e.id << " arrived at location "
+                  << e.location << " | severity " << e.value << '\n';
+        return true;
     }
     case SEVERITY:
-        return updateSeverity(e.id, e.value);
+        if (!updateSeverity(e.id, e.value))
+            return false;
+        std::cout << "t=" << e.time << "  E" << e.id << " severity changed to " << e.value << '\n';
+        return true;
     case OFFLINE:
     case ONLINE: {
-        Timer::time_point start = Timer::now();   // this can change a trip
+        Timer::time_point start = beginDecision();
         bool ok = setAmbulanceInService(e.id, e.type == ONLINE, e.time);
-        addDecisionTime(start);
+        endDecision(start);
         return ok;
     }
     case BLOCK:
@@ -297,9 +323,16 @@ bool applyEvent(const Event& e)
     case COST:
         return setRoadCost(e.location, e.otherLocation, e.value) && replan(e);
     case FREE_BEDS:
-        return freeBeds(e.id, e.value);
+        if (!freeBeds(e.id, e.value))
+            return false;
+        std::cout << "t=" << e.time << "  H" << e.id << " freed " << e.value
+                  << (e.value == 1 ? " bed\n" : " beds\n");
+        return true;
     case SET_CAPACITY:
-        return setHospitalCapacity(e.id, e.value);
+        if (!setHospitalCapacity(e.id, e.value))
+            return false;
+        std::cout << "t=" << e.time << "  H" << e.id << " capacity set to " << e.value << '\n';
+        return true;
     default:
         return false;
     }
@@ -331,55 +364,48 @@ static const char* statusText(EmergencyStatus status)
     }
 }
 
-// do all pickups and drops due now, guard stops endless loop
-static bool settle()
+static bool settle(bool retryHeld = false)
 {
-    for (int guard = 0; guard < 100000; ++guard) {
-        int next = nextTransitionTime();
-        if (next == NONE || next > currentTime)
-            return true;
-        if (!processDueTransitions(currentTime))
-            return false;
-    }
-    return false;
+    int next = nextTransitionTime();
+    if (!retryHeld && (next == NONE || next > currentTime))
+        return true;
+    return processDueTransitions(currentTime);
 }
 
-// keep dispatching until nothing new is assigned
 static bool dispatchPending(Strategy strategy)
 {
     for (int pass = 0; pass <= 2 * MAX_EMERGENCIES; ++pass) {
-        Timer::time_point start = Timer::now();
+        Timer::time_point start = beginDecision();
         int count = pendingInOrder(strategy, pendingIds, MAX_EMERGENCIES);
-        if (count == NONE)
-            return false;
+        bool ok = count != NONE;
         bool progress = false;
+        const Emergency* first = emergencyAt(0);
         for (int i = 0; i < count; ++i) {
-            outcomes[i] = tryDispatch(pendingIds[i], currentTime);
-            if (outcomes[i] == NOT_IMPLEMENTED)
-                return false;
-            if (outcomes[i] == DISPATCHED)
-                progress = true;
-        }
-        if (count > 0)
-            addDecisionTime(start);    // printing is not timed
-        lastPassCount = count;
-
-        for (int i = 0; i < count; ++i)
-            if (outcomes[i] == DISPATCHED)
-                std::cout << "t=" << currentTime << "  E" << pendingIds[i]
-                          << " dispatched\n";
-        if (!settle())                 // trips that take 0 minutes
-            return false;
-        if (progress)
-            continue;
-
-        for (int i = 0; i < count; ++i) {   // why new cases are waiting
             const Emergency* call = findEmergency(pendingIds[i]);
-            if (call != nullptr && call->arrivalTime == currentTime)
-                std::cout << "t=" << currentTime << "  E" << pendingIds[i]
-                          << " pending: " << reasonText(outcomes[i]) << '\n';
+            if (!first || !call) {
+                ok = false;
+                break;
+            }
+            int slot = call - first;
+            DispatchResult result = tryDispatch(call->id, currentTime);
+            if (result == NOT_IMPLEMENTED || result == NOT_PENDING) {
+                ok = false;
+                break;
+            }
+            if (result == DISPATCHED)
+                progress = true;
+            else if (lastReason[slot] != result)
+                std::cout << "t=" << currentTime << "  E" << call->id
+                          << " pending: " << reasonText(result) << '\n';
+            lastReason[slot] = result;
         }
-        return true;
+        endDecision(start, count > 0);
+        if (!ok)
+            return false;
+        if (!progress)
+            return true;
+        if (!settle(true))
+            return false;
     }
     return false;
 }
@@ -452,9 +478,7 @@ static void printReport(Strategy strategy, const Metrics& m)
         if (call->status == PENDING) {
             std::cout << ", waited " << currentTime - call->arrivalTime
                       << " min";
-            for (int j = 0; j < lastPassCount; ++j)
-                if (pendingIds[j] == call->id)
-                    std::cout << ", " << reasonText(outcomes[j]);
+            std::cout << ", " << reasonText(lastReason[i]);
         } else {
             std::cout << ", no further transition scheduled";
         }
@@ -474,6 +498,9 @@ bool runSimulation(const char* path, Strategy strategy, Metrics& results)
     results = Metrics();
     if (!loadScenario(path))           // this also resets
         return false;
+
+    std::cout << (strategy == FCFS ? "\n=== FCFS | earliest arrival first ===\n"
+                                   : "\n=== PRIORITY | highest key first ===\n");
 
     while (true) {
         Event e;
@@ -500,7 +527,7 @@ bool runSimulation(const char* path, Strategy strategy, Metrics& results)
                 return runError("event could not be applied");
             }
         }
-        if (!settle())
+        if (!settle(external == currentTime))
             return runError("transition processing failed");
         // then dispatch
         if (!dispatchPending(strategy))
